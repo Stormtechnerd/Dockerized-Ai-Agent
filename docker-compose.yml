@@ -1,0 +1,80 @@
+# Dockerized AI Agent — run everything with:  docker compose up --build
+# Requires Docker Compose v2.24+ (for the optional .env file).
+
+name: dockerized-ai-agent
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: dockerized-ai-agent-backend:latest
+    container_name: ai-agent-backend
+    # Secrets and settings come from .env at runtime — they are never baked into the image.
+    # Without a .env file the agent starts in mock mode.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      STORAGE_DIR: /app/storage
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - agent-data:/app/storage # SQLite database + uploaded documents
+    networks:
+      - agent-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    # Hardening: immutable root filesystem, no privilege escalation, no Linux capabilities.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: dockerized-ai-agent-frontend:latest
+    container_name: ai-agent-frontend
+    environment:
+      BACKEND_URL: http://backend:8000 # service name resolves on the private network
+    ports:
+      - "${FRONTEND_PORT:-8501}:8501"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - agent-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/app:uid=10001,gid=10001,mode=0700 # Streamlit's writable home for the non-root user
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  agent-data:
+    name: dockerized-ai-agent-data
+
+networks:
+  agent-net:
+    name: dockerized-ai-agent-net
+    driver: bridge
